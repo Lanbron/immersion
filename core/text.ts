@@ -14,9 +14,22 @@ const PLAIN = /^[a-z]{3,20}$/
 export const stripCode = (text: string): string =>
   text.replace(FENCE, ' ').replace(INLINE, ' ')
 
-/** Lowercase word tokens; an apostrophe splits ("l'errore" is two). */
+/**
+ * Lowercase word tokens; an apostrophe splits ("l'errore" is two). The dot
+ * a lowercased Turkish capital I leaves behind is dropped, so "İşte" and
+ * "işte" are one word.
+ */
 export const tokens = (text: string): string[] =>
-  text.normalize('NFC').toLowerCase().split(SEPARATOR).filter(Boolean)
+  text
+    .normalize('NFC')
+    .toLowerCase()
+    .replace(/\u0307/g, '')
+    .split(SEPARATOR)
+    .filter(Boolean)
+
+/** A meaning without its article or "to": "the error" is "error". */
+export const headOf = (native: string): string =>
+  native.toLowerCase().replace(/^(the|to|a|an)\s+/, '')
 
 export const hasSequence = (
   hay: readonly string[],
@@ -36,12 +49,9 @@ export const hasSequence = (
 }
 
 /**
- * English function words, and a few words spelled the same in English and
- * in a taught language. They are never mined as "a word this person uses a
- * lot" (they carry no topic), and a target form spelled like one is never
- * counted when it stands bare, since any English sentence may hold it.
- * Content words (change, check, error, work) are left out on purpose: those
- * are the ones worth teaching first.
+ * English function words. They are never mined as "a word this person uses
+ * a lot": they carry no topic. Content words (change, check, error, work)
+ * are left out on purpose: those are the ones worth teaching first.
  */
 export const COMMON = new Set(
   (
@@ -49,8 +59,7 @@ export const COMMON = new Set(
     'that with have this will your from they been much some very when here just like many more only over such than them were what ' +
     'about after also back because before being both could does doing down each even into just keep less made might most must off once really should since still sure then there these those through under until upon where which while would yeah yes yet ' +
     'able above across actually ago almost already always another around away between cant dont else ever instead isnt ive may maybe mine nothing okay ones onto ours own per quite rather said seem seems something soon whats whole why wont yours ' +
-    'please thank thanks want need going make take give tell know think ' +
-    'come con dove fare fine idea piano solo tempo bravo'
+    'please thank thanks want need going make take give tell know think come'
   ).split(' '),
 )
 

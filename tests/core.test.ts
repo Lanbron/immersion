@@ -26,6 +26,7 @@ const SETTINGS: Settings = {
   intensity: 'steady',
   isPaused: false,
   isMining: true,
+  hasCards: true,
 }
 
 const word = (id: string, target: string, over: Partial<Word> = {}): Word => ({

@@ -1,4 +1,4 @@
-import type { Intensity } from './model'
+import type { Intensity, WordState } from './model'
 
 // Every threshold of the learning design lives here: they are starting
 // values, to be tuned from real use.
@@ -24,6 +24,35 @@ export const KNOWN_SESSIONS = 8
 
 /** A known word unseen this many days comes back for one glossed refresher. */
 export const REFRESH_DAYS = 30
+
+/**
+ * Days until a word comes back, after each review it was met at: the gaps
+ * widen as the word holds, which is what makes it stay.
+ */
+export const REVIEW_DAYS = [1, 3, 7, 16, 35, 80, 180] as const
+
+/** Where a record kept before words had a schedule starts on it, by state. */
+export const REVIEW_START: Record<WordState, number> = {
+  new: 0,
+  learning: 1,
+  familiar: 7,
+  known: 16,
+}
+
+/** Most due words the lesson asks to have brought back in one session. */
+export const REVIEW_LISTED = 6
+
+/** How long a flashcard shows its question, and then its answer. */
+export const CARD_MS = 4000
+/** Flashcard changes after which a turn's cards stop, however long it runs. */
+export const CARD_TICKS = 150
+
+/** Words of the list a placement check takes a few from at a time. */
+export const PLACEMENT_BAND = 20
+/** Which words of each such stretch the check asks about, counted from 0. */
+export const PLACEMENT_PICKS = [1, 6, 11, 16] as const
+/** Days a word the person says they know is first scheduled at. */
+export const PLACED_INTERVAL = 7
 
 /** New words introduced per session. */
 export const NEW_PER_SESSION: Record<Intensity, number> = {

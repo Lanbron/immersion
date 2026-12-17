@@ -2,7 +2,10 @@ import { NEW_PER_SESSION, STAGE_NAMES } from './constants'
 import type { Pack, Settings, Word } from './model'
 import type { SessionWords } from './schedule'
 
-const pair = (word: Word): string => `${word.target} = ${word.id}`
+const pair = (word: Word): string =>
+  word.reading === undefined
+    ? `${word.target} = ${word.id}`
+    : `${word.target} (${word.reading}) = ${word.id}`
 
 const STAGE_RULES = [
   'Use at most 2 {language} words in a whole reply, and none in most short replies. Choose single words: a greeting, yes or no, thanks, "done", a simple noun. Every one is glossed.',
@@ -24,12 +27,18 @@ export const buildLesson = (input: {
 }): string => {
   const { settings, pack, session } = input
   const { language, native, intensity } = settings
-  const { stage, glossAlways, glossFirst, bare, mined } = session
+  const { stage, glossAlways, glossFirst, bare, review, mined } = session
   const rule = (STAGE_RULES[stage - 1] ?? STAGE_RULES[0])
     .replaceAll('{language}', language)
     .replaceAll('{native}', native)
   const sample = glossAlways[0]
-  const example = sample ? `*${sample.target}* (${sample.id})` : '*parola* (word)'
+  const hasReadings = sample?.reading !== undefined
+  const example =
+    sample === undefined
+      ? '*parola* (word)'
+      : sample.reading === undefined
+        ? `*${sample.target}* (${sample.id})`
+        : `*${sample.target}* (${sample.reading}: ${sample.id})`
   const lines = [
     '# Language immersion',
     '',
@@ -51,7 +60,9 @@ export const buildLesson = (input: {
     '## How to weave',
     `- ${rule}`,
     '- Weave only into your own conversational prose: status updates, summaries, transitions, small talk. Headings, lists of options and anything the person will act on stay as they are.',
-    `- A new word is written in italics followed by its meaning in parentheses, exactly like this: ${example}. Use this format and no other.`,
+    hasReadings
+      ? `- A new word is written in its own script, in italics, followed in parentheses by its reading, a colon and its meaning, exactly like this: ${example}. Use this format and no other. The readings are given in parentheses in the lists below.`
+      : `- A new word is written in italics followed by its meaning in parentheses, exactly like this: ${example}. Use this format and no other.`,
     '- A word listed as "bare" below is written plain, with no italics and no meaning.',
     `- Use correct ${language}: real articles, plurals and verb forms, never a word of ${native} given a foreign ending. If a word does not fit the sentence grammatically, leave the sentence in ${native}.`,
     `- Prefer repeating this session's words over introducing others. You may introduce a word that is not listed only when it is among the most common words of ${language} and fits naturally; gloss it.`,
@@ -79,6 +90,12 @@ export const buildLesson = (input: {
 
   if (bare.length > 0) {
     lines.push(`Bare: ${bare.map(pair).join('; ')}`)
+  }
+
+  if (review.length > 0) {
+    lines.push(
+      `Due for review today, longest overdue first: ${review.map(pair).join('; ')}. Bring each of these back once in this conversation where it fits, written as its list above says, before reaching for other words.`,
+    )
   }
 
   if (mined.length > 0) {

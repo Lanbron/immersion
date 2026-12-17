@@ -1,7 +1,7 @@
 {
   "name": "immersion",
-  "version": "0.1.0",
-  "description": "Learn a language by immersion while you work with Claude.",
+  "version": "0.2.0",
+  "description": "Learn a language by immersion while you work with Claude. Twelve languages have word lists.",
   "author": { "name": "Lanbron" },
   "license": "MIT",
   "repository": "https://github.com/Lanbron/immersion",
@@ -10,7 +10,7 @@
     "language": {
       "type": "string",
       "title": "Language to learn",
-      "description": "The language woven into Claude's side of the conversation.",
+      "description": "The language woven into Claude's side of the conversation. With a word list: Spanish, French, German, Italian, Portuguese, Dutch, Swedish, Turkish, Russian, Japanese, Korean, Chinese. Any other language works too.",
       "default": "Italian"
     },
     "native": {

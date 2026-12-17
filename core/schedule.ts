@@ -13,10 +13,13 @@ import {
   MINED_MIN,
   NEW_PER_SESSION,
   REFRESH_DAYS,
+  REVIEW_DAYS,
+  REVIEW_LISTED,
+  REVIEW_START,
   STAGE_AT,
 } from './constants'
 import type { Intensity, Pack, PackWord, Word, Words } from './model'
-import { tokens } from './text'
+import { headOf, tokens } from './text'
 
 const DAY_MS = 86_400_000
 
@@ -27,11 +30,39 @@ export const dayOf = (ms: number): string =>
 const daysBetween = (from: string, to: string): number =>
   Math.round((Date.parse(to) - Date.parse(from)) / DAY_MS)
 
-/** A meaning without its article or "to": "the error" is "error". */
-export const headOf = (native: string): string =>
-  native.toLowerCase().replace(/^(the|to|a|an)\s+/, '')
+const addDays = (day: string, days: number): string =>
+  dayOf(Date.parse(day) + days * DAY_MS)
 
 export const idOf = (native: string): string => native.trim().toLowerCase()
+
+/** The days between a word's reviews, as it stands. */
+export const intervalOf = (word: Word): number =>
+  word.interval ?? REVIEW_START[word.state]
+
+/**
+ * Whether a word already met is due to be met again. One never shown is not
+ * due: it is new. One with no day set is due now.
+ */
+export const isDue = (word: Word, day: string): boolean =>
+  (word.state !== 'new' || word.sessionsSeen > 0) &&
+  (word.due === undefined || word.due === null || word.due <= day)
+
+/**
+ * Moves a word up the review schedule from the interval it held, and sets
+ * the day it comes back.
+ */
+export const reschedule = (
+  word: Word,
+  held: number,
+  day: string,
+  steps = 1,
+): Word => {
+  const at = REVIEW_DAYS.findLastIndex(days => days <= held)
+  const interval =
+    REVIEW_DAYS[Math.min(at + steps, REVIEW_DAYS.length - 1)] ?? REVIEW_DAYS[0]
+
+  return { ...word, interval, due: addDays(day, interval) }
+}
 
 /** The stage, 1 to 5, a number of known words stands at. */
 export const stageOf = (words: Words): number => {
@@ -47,10 +78,12 @@ export const stageOf = (words: Words): number => {
   return stage
 }
 
-const fromPack = (entry: PackWord): Word => ({
+/** A pack's word as it stands before it has ever been shown. */
+export const fromPack = (entry: PackWord): Word => ({
   id: idOf(entry.native),
   target: entry.target,
   forms: entry.forms.map(form => form.toLowerCase()),
+  ...(entry.reading === undefined ? {} : { reading: entry.reading }),
   source: 'pack',
   state: 'new',
   sessionsSeen: 0,
@@ -66,6 +99,10 @@ const typed = (mined: Readonly<Record<string, number>>, head: string): number =>
 const byLastSeen = (a: Word, b: Word): number =>
   (a.lastSeen ?? '').localeCompare(b.lastSeen ?? '')
 
+/** The word due back longest ago first. */
+const byDue = (a: Word, b: Word): number =>
+  (a.due ?? '').localeCompare(b.due ?? '') || byLastSeen(a, b)
+
 export type SessionWords = {
   words: Words
   stage: number
@@ -75,6 +112,8 @@ export type SessionWords = {
   glossFirst: Word[]
   /** Written bare: known. */
   bare: Word[]
+  /** Due back today, longest overdue first, whatever their state. */
+  review: Word[]
   /** Words the person types a lot that have no translation yet. */
   mined: string[]
 }
@@ -82,7 +121,7 @@ export type SessionWords = {
 /**
  * Chooses a session's words: refreshes stale known words, introduces new
  * ones (the person's own frequent words first, then pack order), and sorts
- * what the lesson lists.
+ * what the lesson lists, the words due back first.
  */
 export const planWords = (input: {
   words: Words
@@ -101,7 +140,13 @@ export const planWords = (input: {
       daysBetween(word.lastSeen, day) >= REFRESH_DAYS
 
     words[word.id] = isStale
-      ? { ...word, state: 'familiar', sessionsSeen: KNOWN_SESSIONS - 1 }
+      ? {
+          ...word,
+          state: 'familiar',
+          sessionsSeen: KNOWN_SESSIONS - 1,
+          interval: REVIEW_DAYS[0],
+          due: null,
+        }
       : word
   }
 
@@ -140,12 +185,16 @@ export const planWords = (input: {
       .slice(0, ACTIVE_CAP[intensity]),
     glossFirst: all
       .filter(word => word.state === 'familiar')
-      .sort(byLastSeen)
+      .sort(byDue)
       .slice(0, FAMILIAR_LISTED),
     bare: all
       .filter(word => word.state === 'known')
-      .sort((a, b) => byLastSeen(b, a))
+      .sort(byDue)
       .slice(0, KNOWN_LISTED),
+    review: all
+      .filter(word => isDue(word, day))
+      .sort(byDue)
+      .slice(0, REVIEW_LISTED),
     mined: Object.entries(mined)
       .filter(([word, count]) => count >= MINED_MIN && !heads.has(word))
       .sort((a, b) => b[1] - a[1])
@@ -177,6 +226,8 @@ const promote = (word: Word): Word => {
 /**
  * Records that a reply showed these words. A word counts once per session
  * (`seen` holds the ids already counted), and moves up at most one state.
+ * Met when it was due, or for the first time, it also moves up the review
+ * schedule; met early, it keeps the day it was due back.
  */
 export const see = (
   words: Words,
@@ -202,18 +253,24 @@ export const see = (
       ? word.daysSeen
       : [...word.daysSeen, day].slice(-DAYS_KEPT)
 
-    next[id] = promote({
+    const counted = promote({
       ...word,
       sessionsSeen: word.sessionsSeen + 1,
       daysSeen,
       lastSeen: day,
     })
+    const isReview = word.sessionsSeen === 0 || isDue(word, day)
+
+    next[id] = isReview ? reschedule(counted, intervalOf(word), day) : counted
   }
 
   return next
 }
 
-/** The person used the word themselves: it is known. */
+/**
+ * The person used the word themselves: it is known, and comes back two
+ * steps later than it would have.
+ */
 export const produce = (words: Words, id: string, day: string): Words => {
   const word = words[id]
 
@@ -221,23 +278,32 @@ export const produce = (words: Words, id: string, day: string): Words => {
     ? words
     : {
         ...words,
-        [id]: {
-          ...word,
-          state: 'known',
-          produced: word.produced + 1,
-          lastSeen: day,
-        },
+        [id]: reschedule(
+          {
+            ...word,
+            state: 'known',
+            produced: word.produced + 1,
+            lastSeen: day,
+          },
+          intervalOf(word),
+          day,
+          2,
+        ),
       }
 }
 
-/** The person asked what the word means: it drops one state. */
+/**
+ * The person asked what the word means: it drops one state, and its review
+ * schedule starts over, due now.
+ */
 export const confuse = (words: Words, id: string): Words => {
-  const word = words[id]
+  const held = words[id]
 
-  if (word === undefined) {
+  if (held === undefined) {
     return words
   }
 
+  const word: Word = { ...held, interval: 0, due: null }
   const confusions = word.confusions + 1
 
   if (word.state === 'known') {
@@ -281,6 +347,7 @@ export const adopt = (words: Words, gloss: Phrase): Words => {
       id,
       target: gloss.target,
       forms,
+      ...(gloss.reading === undefined ? {} : { reading: gloss.reading }),
       source: 'model',
       state: 'new',
       sessionsSeen: 0,

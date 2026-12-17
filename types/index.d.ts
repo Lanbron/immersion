@@ -1,5 +1,17 @@
-/** A short target-language text and what it means. */
-export type Phrase = { target: string; native: string }
+/**
+ * A short target-language text and what it means, with its romanization
+ * when it is in another script.
+ */
+export type Phrase = { target: string; native: string; reading?: string }
+
+/**
+ * A flashcard: what is asked, and what answers it. One that is open shows
+ * its answer from the start, until the word has been met in this session.
+ */
+export type Card = { id: string; question: string; answer: string; isOpen: boolean }
+
+/** The flashcard on show while Claude works: which, and whether answered. */
+export type CardShown = { index: number; isRevealed: boolean }
 
 /** Which kind of work a spinner verb describes. */
 export type SpinnerKind = 'thinking' | 'working' | 'writing' | 'waiting'
@@ -28,8 +40,12 @@ export type Plan = {
   /** The calendar day the plan was made, `YYYY-MM-DD`. */
   day: string
   tipLabel: string
+  /** Example sentences, shown as the terminal spinner's tip. */
   tips: Phrase[]
   tipIndex: number
+  /** This session's flashcards, the words due back first. */
+  cards: Card[]
+  hasCards: boolean
   spinner: Record<SpinnerKind, Phrase[]>
   /** Whether spinner verbs still carry their meaning in parentheses. */
   hasSpinnerEcho: boolean
@@ -37,6 +53,6 @@ export type Plan = {
 
 declare module 'claude-code' {
   interface PluginState {
-    immersion: { plan: Plan | null }
+    immersion: { plan: Plan | null; card: CardShown | null }
   }
 }

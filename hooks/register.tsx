@@ -1,29 +1,45 @@
 import { atom, read, update } from 'claude-code'
-import type { EngineInterface, PluginOptions, Register } from 'claude-code'
+import type { EngineInterface, PluginOptions, Register, Timer } from 'claude-code'
 
+import { cardLine, deckOf } from '../core/cards'
 import {
   ADOPTED_PER_REPLY,
+  CARD_MS,
+  CARD_TICKS,
   REMIND_EVERY,
   SPINNER_ECHO_SESSIONS,
   STAGE_NAMES,
 } from '../core/constants'
-import { findByTarget, mentioned, parseGlosses } from '../core/gloss'
+import { ENGLISH } from '../core/english'
+import {
+  findByTarget,
+  isLatinText,
+  mentioned,
+  parseGlosses,
+} from '../core/gloss'
 import { buildLesson } from '../core/lesson'
 import type { Intensity, Settings, Word, Words } from '../core/model'
+import { markKnown, place, placementSample } from '../core/placement'
 import type { SessionWords } from '../core/schedule'
 import {
   adopt,
   confuse,
   dayOf,
+  fromPack,
+  isDue,
   planWords,
   produce,
   see,
 } from '../core/schedule'
-import { isAsking, mine, tokens } from '../core/text'
-import { languageKey, packFor } from '../packs/index'
+import { headOf, isAsking, mine, tokens } from '../core/text'
+import { LANGUAGES, languageKey, nameOf, packFor } from '../packs/index'
 import type { Phrase, Plan, SpinnerKind } from '../types'
 
 const plan = atom({ plugin: 'immersion', key: 'plan' } as const, null)
+
+// The flashcard on show. It is drawn only while Claude works, so the last
+// one stays here between turns and the next turn starts on the one after.
+const card = atom({ plugin: 'immersion', key: 'card' } as const, null)
 
 const INTENSITIES: readonly Intensity[] = ['gentle', 'steady', 'bold']
 
@@ -50,8 +66,11 @@ const HELP = [
   '/immersion pause | resume   stop or restart everything, spinner included',
   '/immersion words            every word, by how well you know it',
   '/immersion intensity <gentle|steady|bold>',
-  '/immersion language <name>  progress is kept per language',
+  '/immersion language <name>  progress is kept per language; alone, lists them',
+  '/immersion placement        a quick check that skips words you already know',
+  '/immersion know <word>      mark one word as known',
   '/immersion forget <word>    send a word back to the start',
+  '/immersion cards <on|off>   flashcards above the prompt while Claude works',
   '/immersion mining <on|off>  whether the words you type are counted',
   '/immersion reset confirm    clear progress for the current language',
 ].join('\n')
@@ -103,18 +122,26 @@ const settingsOf = async (
   const intensity = textOf(saved.intensity, textOf(options.intensity, 'steady'))
 
   return {
-    language: textOf(saved.language, textOf(options.language, 'Italian')),
+    // "Deutsch", "de" and "German" are one language.
+    language: nameOf(textOf(saved.language, textOf(options.language, 'Italian'))),
     native: textOf(options.native, 'English'),
     intensity: isIntensity(intensity) ? intensity : 'steady',
     isPaused: saved.isPaused === true,
     isMining: saved.isMining !== false,
+    hasCards: saved.hasCards !== false,
   }
 }
 
 // The leading tag changes with the plan's fields, so a plan an earlier
 // version of this file kept through a reload is made again.
 const basisOf = (settings: Settings): string =>
-  ['plan-2', settings.language, settings.native, settings.intensity].join('|')
+  [
+    'plan-4',
+    settings.language,
+    settings.native,
+    settings.intensity,
+    settings.hasCards ? 'cards' : 'tips',
+  ].join('|')
 
 const wordsOf = async ($: EngineInterface, language: string): Promise<Words> => {
   const held = await $.store.get(`words:${languageKey(language)}`)
@@ -122,7 +149,16 @@ const wordsOf = async ($: EngineInterface, language: string): Promise<Words> => 
   return isRecord(held) ? (held as Words) : {}
 }
 
-const tipsOf = (session: SessionWords, language: string): Phrase[] => {
+/**
+ * What the terminal spinner's tip shows: an example sentence for each word
+ * in play. The word itself is shown with its meaning only when flashcards
+ * are off, since a flashcard asks for exactly that.
+ */
+const tipsOf = (
+  session: SessionWords,
+  language: string,
+  hasCards: boolean,
+): Phrase[] => {
   const examples = new Map(
     (packFor(language)?.words ?? []).map(entry => [
       entry.native.toLowerCase(),
@@ -132,7 +168,15 @@ const tipsOf = (session: SessionWords, language: string): Phrase[] => {
 
   return session.glossAlways.flatMap(word => {
     const example = examples.get(word.id)
-    const own = { target: word.target, native: word.id }
+
+    if (hasCards) {
+      return example ? [example] : []
+    }
+
+    const own: Phrase =
+      word.reading === undefined
+        ? { target: word.target, native: word.id }
+        : { target: word.target, native: word.id, reading: word.reading }
 
     return example ? [own, example] : [own]
   })
@@ -189,8 +233,10 @@ const makePlan = async (
     seen: [],
     day,
     tipLabel: pack?.tipLabel ?? settings.language,
-    tips: tipsOf(session, settings.language),
+    tips: tipsOf(session, settings.language, settings.hasCards),
     tipIndex: 0,
+    cards: deckOf(session),
+    hasCards: settings.hasCards,
     spinner: pack?.spinner ?? { thinking: [], working: [], writing: [], waiting: [] },
     hasSpinnerEcho: sessions.count <= SPINNER_ECHO_SESSIONS,
   }
@@ -224,6 +270,13 @@ const track = async ($: EngineInterface, answer: string): Promise<void> => {
   const day = dayOf(await $.clock.now())
   const glosses = parseGlosses(answer)
   const counted: { ids: string[] } = { ids: [] }
+  // A glossed word in another script than the language's is an example from
+  // some other language, not a word of this one: it is never taken in.
+  const pack = packFor(held.language)
+  const isLatinPack =
+    pack === null ? null : pack.words.every(entry => entry.reading === undefined)
+  const isOfLanguage = (target: string): boolean =>
+    isLatinPack === null || isLatinText(target) === isLatinPack
 
   await mutate<Words>($, `words:${languageKey(held.language)}`, {}, stored => {
     let words = stored
@@ -233,7 +286,11 @@ const track = async ($: EngineInterface, answer: string): Promise<void> => {
     for (const gloss of glosses) {
       let word = findByTarget(words, gloss.target)
 
-      if (word === undefined && adopted < ADOPTED_PER_REPLY) {
+      if (
+        word === undefined &&
+        adopted < ADOPTED_PER_REPLY &&
+        isOfLanguage(gloss.target)
+      ) {
         const grown = adopt(words, gloss)
 
         if (grown !== words) {
@@ -280,9 +337,13 @@ const observe = async ($: EngineInterface, text: string): Promise<void> => {
   }
 
   if (held.isMining) {
+    // A taught word typed is not a word of the person's own language, unless
+    // it is spelled like one ("das Problem" must not hide "problem").
     const taught = new Set(
       Object.values(await wordsOf($, held.language)).flatMap(word =>
-        word.forms.flatMap(tokens),
+        word.forms
+          .flatMap(tokens)
+          .filter(token => !ENGLISH.has(token) && token !== headOf(word.id)),
       ),
     )
 
@@ -340,10 +401,16 @@ const resend = ($: EngineInterface): Promise<unknown> =>
       : { ...now, pending: now.isPaused ? null : now.lessonText },
   )
 
+/** A word and its meaning on one line, with its reading if it has one. */
+const shown = (phrase: Phrase): string =>
+  phrase.reading === undefined
+    ? `${phrase.target} = ${phrase.native}`
+    : `${phrase.target} (${phrase.reading}) = ${phrase.native}`
+
 const listed = (words: readonly Word[]): string =>
   words.length === 0
     ? 'none yet'
-    : words.map(word => `${word.target} = ${word.id}`).join('; ')
+    : words.map(word => shown({ ...word, native: word.id })).join('; ')
 
 const status = async ($: EngineInterface, now: Plan): Promise<string> => {
   const words = Object.values(await wordsOf($, now.language))
@@ -355,11 +422,60 @@ const status = async ($: EngineInterface, now: Plan): Promise<string> => {
 
   return [
     `Immersion${now.isPaused ? ' (paused)' : ''}: ${now.language}, stage ${now.stage} (${STAGE_NAMES[now.stage - 1] ?? ''}).`,
-    `Known ${count('known')}, familiar ${count('familiar')}, in progress ${active.length}.`,
+    `Known ${count('known')}, familiar ${count('familiar')}, in progress ${active.length}. Due for review today: ${words.filter(word => isDue(word, now.day)).length}.`,
     `In progress: ${listed(active)}`,
     '',
     HELP,
   ].join('\n')
+}
+
+// Turns the flashcards while a turn runs.
+let ticker: Timer | undefined
+
+const stopCards = (): void => {
+  ticker?.cancel()
+  ticker = undefined
+}
+
+/**
+ * Puts the next flashcard up for the turn now starting, then keeps them
+ * turning: a question, its answer, the next question.
+ */
+const deal = async ($: EngineInterface): Promise<void> => {
+  stopCards()
+
+  const held = await read($, plan)
+  const count =
+    held === null || held.isPaused || !held.hasCards ? 0 : held.cards.length
+
+  if (count === 0) {
+    return
+  }
+
+  await update($, card, shown => ({
+    index: shown === null ? 0 : (shown.index + 1) % count,
+    isRevealed: false,
+  }))
+
+  let ticks = 0
+  const turning = $.clock.every(CARD_MS, () => {
+    ticks += 1
+
+    // A turn whose end was never heard does not turn cards for ever.
+    if (ticks >= CARD_TICKS) {
+      turning.cancel()
+    }
+
+    update($, card, shown =>
+      shown === null
+        ? shown
+        : shown.isRevealed
+          ? { index: (shown.index + 1) % count, isRevealed: false }
+          : { ...shown, isRevealed: true },
+    ).catch(() => undefined)
+  })
+
+  ticker = turning
 }
 
 export const register: Register = (on, options) => {
@@ -371,7 +487,8 @@ export const register: Register = (on, options) => {
     await $.command.register({
       name: 'immersion',
       description: 'Language immersion: status, pause, words, settings',
-      argumentHint: '[pause|resume|words|intensity|language|forget|mining|reset]',
+      argumentHint:
+        '[pause|resume|words|placement|know|intensity|language|cards|forget|mining|reset]',
     })
     await ensurePlan($, options)
 
@@ -389,6 +506,16 @@ export const register: Register = (on, options) => {
     return compacted
   }).catch(($, e, next) => next(e))
 
+  // Claude Code's own security plugin may pass a compaction on without this
+  // plugin's hook above: the classic start-after-compaction is heard as well.
+  on('classic.SessionStart', async ($, e, next) => {
+    if (e.source === 'compact') {
+      await resend($)
+    }
+
+    return next(e)
+  }).catch(($, e, next) => next(e))
+
   on('session.end', async ($, e, next) => {
     if (e.reason === 'clear') {
       await resend($)
@@ -397,9 +524,11 @@ export const register: Register = (on, options) => {
     return next(e)
   })
 
-  on('turn.start', ($, e, next) => {
+  on('turn.start', async ($, e, next) => {
     if (e.agentId === undefined) {
       turns += 1
+      // A turn is never held up by a flashcard.
+      await deal($).catch(() => undefined)
     }
 
     return next(e)
@@ -407,6 +536,10 @@ export const register: Register = (on, options) => {
 
   on('turn.complete', async ($, e, next) => {
     const done = await next(e)
+
+    if (e.agentId === undefined) {
+      stopCards()
+    }
 
     if (e.agentId === undefined && e.reason === 'answer') {
       await track($, e.answer)
@@ -456,7 +589,13 @@ export const register: Register = (on, options) => {
       return next(e)
     }
 
-    const suffix = held.hasSpinnerEcho ? `… (${verb.native})` : '…'
+    // A verb in another script keeps its reading once the meaning has gone.
+    const echo = held.hasSpinnerEcho
+      ? verb.reading === undefined
+        ? verb.native
+        : `${verb.reading}: ${verb.native}`
+      : verb.reading
+    const suffix = echo === undefined ? '…' : `… (${echo})`
 
     return next({ ...e, props: { ...e.props, word: verb.target, suffix } })
   }).catch(($, e, next) => next(e))
@@ -477,27 +616,37 @@ export const register: Register = (on, options) => {
       : {
           id: 'immersion.word',
           label: held.tipLabel,
-          text: `${tip.target} = ${tip.native}`,
+          text: shown(tip),
         }
   })
 
-  // The terminal shows the lesson as the spinner's tip; elsewhere it is a
-  // row above the prompt while Claude works.
+  // A row above the prompt while Claude works: a flashcard, on every
+  // surface. With flashcards off it is the tip, where the terminal's spinner
+  // does not already show one.
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     const held = await read($, plan)
+    const at = await read($, card)
+
+    if (held === null || held.isPaused || e.props.hasSurvey || !e.props.isWorking) {
+      return next(e)
+    }
+
+    const flash =
+      held.hasCards && at !== null
+        ? held.cards[at.index % Math.max(1, held.cards.length)]
+        : undefined
     const tip =
-      held === null
+      held.hasCards || e.surface === 'terminal'
         ? undefined
         : held.tips[held.tipIndex % Math.max(1, held.tips.length)]
-    const isQuiet =
-      held === null ||
-      held.isPaused ||
-      tip === undefined ||
-      e.surface === 'terminal' ||
-      e.props.hasSurvey ||
-      !e.props.isWorking
+    const line =
+      flash !== undefined && at !== null
+        ? cardLine(flash, at.isRevealed, held.seen)
+        : tip === undefined
+          ? undefined
+          : shown(tip)
 
-    if (isQuiet) {
+    if (line === undefined) {
       return next(e)
     }
 
@@ -506,7 +655,7 @@ export const register: Register = (on, options) => {
     return (
       <Box>
         <Text dimColor>
-          {held.tipLabel}: {tip.target} = {tip.native}
+          {held.tipLabel}: {line}
         </Text>
       </Box>
     )
@@ -577,7 +726,13 @@ export const register: Register = (on, options) => {
 
     if (verb === 'language') {
       if (value === '') {
-        return say(`Learning ${now.language}. /immersion language <name> changes it.`)
+        return say(
+          [
+            `Learning ${now.language}. /immersion language <name> changes it.`,
+            `With a word list, spinner and tips: ${LANGUAGES.join(', ')}.`,
+            'Any other language works too: Claude then chooses common words itself.',
+          ].join('\n'),
+        )
       }
 
       await save({ language: value })
@@ -585,9 +740,123 @@ export const register: Register = (on, options) => {
 
       return say(
         packFor(value) === null
-          ? `Now learning ${made.language}. There is no curated word list for it yet, so Claude chooses common words itself and the spinner stays as it is.`
+          ? `Now learning ${made.language}. There is no word list for it yet, so Claude chooses common words itself and the spinner stays as it is. With a word list: ${LANGUAGES.join(', ')}.`
           : `Now learning ${made.language}, stage ${made.stage}.`,
       )
+    }
+
+    if (verb === 'cards') {
+      if (value !== 'on' && value !== 'off') {
+        return say('Cards is on or off.')
+      }
+
+      await save({ hasCards: value === 'on' })
+      await makePlan($, options)
+
+      return say(
+        value === 'on'
+          ? 'Flashcards on: while Claude works, a word is asked above the prompt and answered a few seconds later.'
+          : 'Flashcards off.',
+      )
+    }
+
+    if (verb === 'placement') {
+      const pack = packFor(now.language)
+
+      if (pack === null) {
+        return say(
+          `A placement check needs a word list, and ${now.language} has none yet.`,
+        )
+      }
+
+      const sample = placementSample(pack)
+      const numbers = value
+        .split(/[\s,]+/)
+        .filter(part => /^\d+$/.test(part))
+        .map(Number)
+        .filter(number => number >= 1 && number <= sample.length)
+
+      if (value !== 'all' && value !== 'none' && numbers.length === 0) {
+        return say(
+          [
+            `Placement check for ${now.language}: which of these could you translate?`,
+            '',
+            ...sample.map(
+              (entry, i) =>
+                `${String(i + 1).padStart(2)}. ${entry.reading === undefined ? entry.target : `${entry.target} (${entry.reading})`}`,
+            ),
+            '',
+            'Answer with the numbers you know, like /immersion placement 1 2 5 9, or with all or none.',
+            'Where you know all the words asked from one part of the list, or all but one, the rest of that part is taken as known too.',
+          ].join('\n'),
+        )
+      }
+
+      const known = new Set(
+        value === 'all' ? sample.map((_, i) => i + 1) : value === 'none' ? [] : numbers,
+      )
+      const day = dayOf(await $.clock.now())
+      const result: { placed: Word[] } = { placed: [] }
+
+      await mutate<Words>($, `words:${languageKey(now.language)}`, {}, held => {
+        const placement = place({ words: held, pack, known, day })
+        result.placed = placement.placed
+
+        return placement.placed.length > 0 ? placement.words : undefined
+      })
+
+      if (result.placed.length === 0) {
+        return say('Nothing changed: no new word was marked as known.')
+      }
+
+      const made = await makePlan($, options)
+      const some = result.placed.slice(0, 40)
+      const more = result.placed.length - some.length
+
+      return say(
+        [
+          `Marked ${result.placed.length} words as known. You are at stage ${made.stage} (${STAGE_NAMES[made.stage - 1] ?? ''}).`,
+          `They now appear without a translation: ${listed(some)}${more > 0 ? `; and ${more} more` : ''}`,
+          'If Claude uses one you do not know, ask what it means and its translation comes back. /immersion forget <word> sends one back to the start.',
+        ].join('\n'),
+      )
+    }
+
+    if (verb === 'know') {
+      const pack = packFor(now.language)
+      const day = dayOf(await $.clock.now())
+      const found = { target: '' }
+
+      await mutate<Words>($, `words:${languageKey(now.language)}`, {}, held => {
+        // A word not yet met can be known too, if the list holds it.
+        const all: Words = {
+          ...Object.fromEntries(
+            (pack?.words ?? []).map(entry => [
+              entry.native.toLowerCase(),
+              fromPack(entry),
+            ]),
+          ),
+          ...held,
+        }
+        const word =
+          value === '' ? undefined : (findByTarget(all, value) ?? all[value.toLowerCase()])
+
+        if (word === undefined) {
+          return undefined
+        }
+
+        found.target = word.target
+
+        return { ...held, [word.id]: markKnown(word, day) }
+      })
+
+      if (found.target === '') {
+        return say(`No word "${value}" in the ${now.language} list.`)
+      }
+
+      await makePlan($, options)
+
+      return say(`${found.target} is marked as known, and appears without a translation.`)
     }
 
     if (verb === 'mining') {

@@ -12,6 +12,8 @@ export type Word = {
   target: string
   /** Forms to look for in text, lowercase: ["lavoro", "lavori"]. */
   forms: string[]
+  /** The romanization of a word in another script: "mondai". */
+  reading?: string
   source: WordSource
   state: WordState
   sessionsSeen: number
@@ -20,6 +22,10 @@ export type Word = {
   produced: number
   confusions: number
   lastSeen: string | null
+  /** Days between the last review and the next; absent in an older record. */
+  interval?: number
+  /** The day the word is due back, `YYYY-MM-DD`; null or absent means now. */
+  due?: string | null
 }
 
 export type Words = Record<string, Word>
@@ -32,17 +38,22 @@ export type Settings = {
   intensity: Intensity
   isPaused: boolean
   isMining: boolean
+  /** Whether flashcards show above the prompt while Claude works. */
+  hasCards: boolean
 }
 
 export type PackWord = {
   native: string
   target: string
   forms: string[]
+  reading?: string
   example?: Phrase
 }
 
 export type Pack = {
   language: string
+  /** Other names the language is asked for by: its own name, its code. */
+  aliases: string[]
   /** Heads the tip line in place of "Tip". */
   tipLabel: string
   words: PackWord[]
