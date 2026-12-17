@@ -1,0 +1,30 @@
+{
+  "name": "immersion",
+  "version": "0.1.0",
+  "description": "Learn a language by immersion while you work with Claude.",
+  "author": { "name": "Lanbron" },
+  "license": "MIT",
+  "repository": "https://github.com/Lanbron/immersion",
+  "types": "./types/index.d.ts",
+  "userConfig": {
+    "language": {
+      "type": "string",
+      "title": "Language to learn",
+      "description": "The language woven into Claude's side of the conversation.",
+      "default": "Italian"
+    },
+    "native": {
+      "type": "string",
+      "title": "Your language",
+      "description": "The language you work in. Work output always stays in it.",
+      "default": "English"
+    },
+    "intensity": {
+      "type": "string",
+      "title": "Intensity",
+      "description": "How quickly new words arrive.",
+      "options": ["gentle", "steady", "bold"],
+      "default": "steady"
+    }
+  }
+}

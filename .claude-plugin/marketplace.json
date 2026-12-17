@@ -1,0 +1,5 @@
+{
+  "name": "immersion",
+  "owner": { "name": "Lanbron" },
+  "plugins": [{ "name": "immersion", "source": "./" }]
+}
