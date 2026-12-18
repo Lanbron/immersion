@@ -21,6 +21,7 @@ const SETTINGS: Settings = {
   isPaused: false,
   isMining: true,
   hasCards: true,
+  hasEcho: true,
 }
 
 const word = (id: string, target: string, over: Partial<Word> = {}): Word => ({

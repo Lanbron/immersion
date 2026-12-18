@@ -7,7 +7,6 @@ import {
   CARD_MS,
   CARD_TICKS,
   REMIND_EVERY,
-  SPINNER_ECHO_SESSIONS,
   STAGE_NAMES,
 } from '../core/constants'
 import { ENGLISH } from '../core/english'
@@ -71,6 +70,7 @@ const HELP = [
   '/immersion know <word>      mark one word as known',
   '/immersion forget <word>    send a word back to the start',
   '/immersion cards <on|off>   flashcards above the prompt while Claude works',
+  '/immersion echo <on|off>    the spinner\'s second line, in your own language',
   '/immersion mining <on|off>  whether the words you type are counted',
   '/immersion reset confirm    clear progress for the current language',
 ].join('\n')
@@ -129,6 +129,7 @@ const settingsOf = async (
     isPaused: saved.isPaused === true,
     isMining: saved.isMining !== false,
     hasCards: saved.hasCards !== false,
+    hasEcho: saved.hasEcho !== false,
   }
 }
 
@@ -136,11 +137,12 @@ const settingsOf = async (
 // version of this file kept through a reload is made again.
 const basisOf = (settings: Settings): string =>
   [
-    'plan-4',
+    'plan-5',
     settings.language,
     settings.native,
     settings.intensity,
     settings.hasCards ? 'cards' : 'tips',
+    settings.hasEcho ? 'echo' : 'bare',
   ].join('|')
 
 const wordsOf = async ($: EngineInterface, language: string): Promise<Words> => {
@@ -238,7 +240,7 @@ const makePlan = async (
     cards: deckOf(session),
     hasCards: settings.hasCards,
     spinner: pack?.spinner ?? { thinking: [], working: [], writing: [], waiting: [] },
-    hasSpinnerEcho: sessions.count <= SPINNER_ECHO_SESSIONS,
+    hasSpinnerEcho: settings.hasEcho,
   }
 
   await update($, plan, () => made_)
@@ -429,6 +431,33 @@ const status = async ($: EngineInterface, now: Plan): Promise<string> => {
   ].join('\n')
 }
 
+/**
+ * The verb the spinner says now, or null where the line is left as it is:
+ * paused, a message in place of the word, or a desktop step that says what
+ * it is doing.
+ */
+const spinnerVerb = async (
+  $: EngineInterface,
+  props: { word: string; message: string | null; mode: string },
+  surface: string,
+  turns: number,
+): Promise<(Phrase & { hasEcho: boolean }) | null> => {
+  const held = await read($, plan)
+  const verbs = held === null ? [] : held.spinner[KIND[props.mode] ?? 'working']
+  const verb = verbs[turns % Math.max(1, verbs.length)]
+  // On the desktop the word often says what the step is doing: keep it.
+  const isInformative =
+    surface === 'desktop' && props.mode !== 'thinking' && !GENERIC.has(props.word)
+
+  return held === null ||
+    held.isPaused ||
+    props.message !== null ||
+    verb === undefined ||
+    isInformative
+    ? null
+    : { ...verb, hasEcho: held.hasSpinnerEcho }
+}
+
 // Turns the flashcards while a turn runs.
 let ticker: Timer | undefined
 
@@ -488,7 +517,7 @@ export const register: Register = (on, options) => {
       name: 'immersion',
       description: 'Language immersion: status, pause, words, settings',
       argumentHint:
-        '[pause|resume|words|placement|know|intensity|language|cards|forget|mining|reset]',
+        '[pause|resume|words|placement|know|intensity|language|cards|echo|forget|mining|reset]',
     })
     await ensurePlan($, options)
 
@@ -570,35 +599,51 @@ export const register: Register = (on, options) => {
       : next({ ...e, context: [...(e.context ?? []), note] })
   }).catch(($, e, next) => next(e))
 
+  // The spinner says its verb in the language, and under it, in step, the
+  // same verb in the person's own.
   on('ui.render', { component: 'Spinner' }, async ($, e, next) => {
-    const held = await read($, plan)
-    const { word, message, mode } = e.props
-    const verbs = held === null ? [] : held.spinner[KIND[mode] ?? 'working']
-    const verb = verbs[turns % Math.max(1, verbs.length)]
-    // On the desktop the word often says what the step is doing: keep it.
-    const isInformative =
-      e.surface === 'desktop' && mode !== 'thinking' && !GENERIC.has(word)
+    const verb = await spinnerVerb($, e.props, e.surface, turns)
 
-    if (
-      held === null ||
-      held.isPaused ||
-      message !== null ||
-      verb === undefined ||
-      isInformative
-    ) {
+    if (verb === null) {
       return next(e)
     }
 
-    // A verb in another script keeps its reading once the meaning has gone.
-    const echo = held.hasSpinnerEcho
-      ? verb.reading === undefined
-        ? verb.native
-        : `${verb.reading}: ${verb.native}`
-      : verb.reading
-    const suffix = echo === undefined ? '…' : `… (${echo})`
+    // A verb in another script keeps its reading beside it.
+    const suffix = verb.reading === undefined ? '…' : `… (${verb.reading})`
+    const line = await next({
+      ...e,
+      props: { ...e.props, word: verb.target, suffix },
+    })
+
+    if (!verb.hasEcho) {
+      return line
+    }
+
+    const { Box, Text } = $.ui.resolve(e)
+
+    return (
+      <Box flexDirection="column">
+        {line}
+        <Box paddingLeft={e.surface === 'terminal' ? 2 : 0}>
+          <Text dimColor>{verb.native}…</Text>
+        </Box>
+      </Box>
+    )
+  }).catch(async ($, e, next) => {
+    // Where a second line cannot be drawn, the meaning rides on the first.
+    const verb = await spinnerVerb($, e.props, e.surface, turns).catch(() => null)
+
+    if (verb === null) {
+      return next(e)
+    }
+
+    const said = [verb.reading, verb.hasEcho ? verb.native : undefined]
+      .filter(part => part !== undefined)
+      .join(': ')
+    const suffix = said === '' ? '…' : `… (${said})`
 
     return next({ ...e, props: { ...e.props, word: verb.target, suffix } })
-  }).catch(($, e, next) => next(e))
+  })
 
   on('ui.tip', async ($, e, next) => {
     const held = await read($, plan)
@@ -757,6 +802,21 @@ export const register: Register = (on, options) => {
         value === 'on'
           ? 'Flashcards on: while Claude works, a word is asked above the prompt and answered a few seconds later.'
           : 'Flashcards off.',
+      )
+    }
+
+    if (verb === 'echo') {
+      if (value !== 'on' && value !== 'off') {
+        return say('Echo is on or off.')
+      }
+
+      await save({ hasEcho: value === 'on' })
+      await makePlan($, options)
+
+      return say(
+        value === 'on'
+          ? `The spinner shows its verb in ${now.language}, and under it the same in your own language.`
+          : `The spinner shows its verb in ${now.language} alone.`,
       )
     }
 

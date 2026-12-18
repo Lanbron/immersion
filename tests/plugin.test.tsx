@@ -79,6 +79,12 @@ const submit = async ($: Engine, text: string): Promise<readonly string[]> => {
   return entered.context ?? []
 }
 
+/** Every line of text a drawing shows, top to bottom. */
+const lines = async (ui: {
+  findAll: (query: { type: 'Text' }) => Promise<{ text?: string }[]>
+}): Promise<(string | undefined)[]> =>
+  (await ui.findAll({ type: 'Text' })).map(one => one.text)
+
 const answer = ($: Engine, text: string) =>
   $.turn.complete({
     answer: text,
@@ -176,7 +182,8 @@ test('the spinner speaks the language where the word says nothing', async ($, on
   for (const surface of ['terminal', 'desktop', 'vscode'] as const) {
     const ui = await $.ui.mount({ ...SPINNER, surface })
 
-    expect((await ui.find({ type: 'Text' }))?.text).toBe('Sto pensando… (Thinking)')
+    // The verb in the language, and under it the same in the person's own.
+    expect(await lines(ui)).toEqual(['Sto pensando…', 'Thinking…'])
     await ui.unmount()
   }
 
@@ -187,7 +194,7 @@ test('the spinner speaks the language where the word says nothing', async ($, on
     props: { ...SPINNER.props, word: 'Creating notes.md', mode: 'tool-use' },
   })
 
-  expect((await step.find({ type: 'Text' }))?.text).toBe('Creating notes.md…')
+  expect(await lines(step)).toEqual(['Creating notes.md…'])
   await step.unmount()
 })
 
@@ -197,7 +204,7 @@ test('paused, the spinner is left alone', async ($, on) => {
 
   const ui = await $.ui.mount({ ...SPINNER, surface: 'terminal' })
 
-  expect((await ui.find({ type: 'Text' }))?.text).toBe('Sauteing…')
+  expect(await lines(ui)).toEqual(['Sauteing…'])
   await ui.unmount()
 })
 
@@ -227,7 +234,7 @@ test('another script is taught with its reading, in the lesson and the spinner',
 
   const ui = await $.ui.mount({ ...SPINNER, surface: 'terminal' })
 
-  expect((await ui.find({ type: 'Text' }))?.text).toBe('考え中… (Kangaechū: Thinking)')
+  expect(await lines(ui)).toEqual(['考え中… (Kangaechū)', 'Thinking…'])
   await ui.unmount()
 
   await answer($, '*ありがとう* (arigatō: thanks) for waiting.')
@@ -390,4 +397,35 @@ test('the status says how many words are due back', async ($, on) => {
   await clock.set(Date.UTC(2026, 0, 6))
   await run($, 'intensity steady')
   expect(await run($, '')).toContain('Due for review today: 1.')
+})
+
+test('the two spinner lines change together, and the second can be turned off', async ($, on) => {
+  await start($, on)
+
+  const shown = async (mode: 'thinking' | 'tool-use' | 'responding' | 'requesting') => {
+    const ui = await $.ui.mount({
+      ...SPINNER,
+      surface: 'terminal',
+      props: { ...SPINNER.props, mode },
+    })
+    const all = await lines(ui)
+
+    await ui.unmount()
+
+    return all
+  }
+
+  expect(await shown('thinking')).toEqual(['Sto pensando…', 'Thinking…'])
+  expect(await shown('tool-use')).toEqual(['Sto lavorando…', 'Working…'])
+  expect(await shown('responding')).toEqual(['Sto scrivendo…', 'Writing…'])
+  expect(await shown('requesting')).toEqual(['Un momento…', 'One moment…'])
+
+  // A new turn brings the next verb, on both lines.
+  await $.turn.start({ text: 'next', turnId: 'a' })
+  expect(await shown('thinking')).toEqual(['Ci penso…', 'Thinking it over…'])
+
+  expect(await run($, 'echo off')).toContain('in Italian alone')
+  expect(await shown('thinking')).toEqual(['Ci penso…'])
+  expect(await run($, 'echo on')).toContain('under it the same in your own language')
+  expect(await shown('thinking')).toEqual(['Ci penso…', 'Thinking it over…'])
 })

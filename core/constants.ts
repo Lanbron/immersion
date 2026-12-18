@@ -91,6 +91,3 @@ export const DAYS_KEPT = 10
  * does not drift away from it.
  */
 export const REMIND_EVERY = 20
-
-/** Sessions for which spinner verbs still show their meaning. */
-export const SPINNER_ECHO_SESSIONS = 6

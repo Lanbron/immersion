@@ -40,6 +40,8 @@ export type Settings = {
   isMining: boolean
   /** Whether flashcards show above the prompt while Claude works. */
   hasCards: boolean
+  /** Whether the spinner's verb is echoed under it in the person's language. */
+  hasEcho: boolean
 }
 
 export type PackWord = {

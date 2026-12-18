@@ -47,7 +47,7 @@ export type Plan = {
   cards: Card[]
   hasCards: boolean
   spinner: Record<SpinnerKind, Phrase[]>
-  /** Whether spinner verbs still carry their meaning in parentheses. */
+  /** Whether a spinner verb is echoed under it in the person's own language. */
   hasSpinnerEcho: boolean
 }
 

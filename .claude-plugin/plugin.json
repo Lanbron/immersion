@@ -1,6 +1,6 @@
 {
   "name": "immersion",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Learn a language by immersion while you work with Claude. Twelve languages have word lists.",
   "author": { "name": "Lanbron" },
   "license": "MIT",
