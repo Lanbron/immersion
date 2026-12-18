@@ -179,11 +179,18 @@ test('a word the person types becomes known', async ($, on) => {
 test('the spinner speaks the language where the word says nothing', async ($, on) => {
   await start($, on)
 
-  for (const surface of ['terminal', 'desktop', 'vscode'] as const) {
+  // In the terminal: the verb in the language, and under it the same in the
+  // person's own.
+  const rows = await $.ui.mount({ ...SPINNER, surface: 'terminal' })
+
+  expect(await lines(rows)).toEqual(['Sto pensando…', 'Thinking…'])
+  await rows.unmount()
+
+  // Where the spinner's row is one line high, the two share it.
+  for (const surface of ['desktop', 'vscode'] as const) {
     const ui = await $.ui.mount({ ...SPINNER, surface })
 
-    // The verb in the language, and under it the same in the person's own.
-    expect(await lines(ui)).toEqual(['Sto pensando…', 'Thinking…'])
+    expect(await lines(ui)).toEqual(['Sto pensando · Thinking…'])
     await ui.unmount()
   }
 
@@ -234,7 +241,12 @@ test('another script is taught with its reading, in the lesson and the spinner',
 
   const ui = await $.ui.mount({ ...SPINNER, surface: 'terminal' })
 
-  expect(await lines(ui)).toEqual(['考え中… (Kangaechū)', 'Thinking…'])
+  expect(await lines(ui)).toEqual(['考え中 (Kangaechū)…', 'Thinking…'])
+
+  const desk = await $.ui.mount({ ...SPINNER, surface: 'desktop' })
+
+  expect(await lines(desk)).toEqual(['考え中 (Kangaechū) · Thinking…'])
+  await desk.unmount()
   await ui.unmount()
 
   await answer($, '*ありがとう* (arigatō: thanks) for waiting.')
@@ -426,6 +438,11 @@ test('the two spinner lines change together, and the second can be turned off', 
 
   expect(await run($, 'echo off')).toContain('in Italian alone')
   expect(await shown('thinking')).toEqual(['Ci penso…'])
-  expect(await run($, 'echo on')).toContain('under it the same in your own language')
+
+  const bare = await $.ui.mount({ ...SPINNER, surface: 'desktop' })
+
+  expect(await lines(bare)).toEqual(['Ci penso…'])
+  await bare.unmount()
+  expect(await run($, 'echo on')).toContain('with it the same in your own language')
   expect(await shown('thinking')).toEqual(['Ci penso…', 'Thinking it over…'])
 })

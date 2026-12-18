@@ -70,7 +70,7 @@ const HELP = [
   '/immersion know <word>      mark one word as known',
   '/immersion forget <word>    send a word back to the start',
   '/immersion cards <on|off>   flashcards above the prompt while Claude works',
-  '/immersion echo <on|off>    the spinner\'s second line, in your own language',
+  '/immersion echo <on|off>    the spinner\'s verb in your own language as well',
   '/immersion mining <on|off>  whether the words you type are counted',
   '/immersion reset confirm    clear progress for the current language',
 ].join('\n')
@@ -599,8 +599,9 @@ export const register: Register = (on, options) => {
       : next({ ...e, context: [...(e.context ?? []), note] })
   }).catch(($, e, next) => next(e))
 
-  // The spinner says its verb in the language, and under it, in step, the
-  // same verb in the person's own.
+  // The spinner says its verb in the language and, in step, the same verb in
+  // the person's own: on a line under it in the terminal, and beside it where
+  // the spinner's row is one line high (the desktop app, VS Code).
   on('ui.render', { component: 'Spinner' }, async ($, e, next) => {
     const verb = await spinnerVerb($, e.props, e.surface, turns)
 
@@ -609,22 +610,30 @@ export const register: Register = (on, options) => {
     }
 
     // A verb in another script keeps its reading beside it.
-    const suffix = verb.reading === undefined ? '…' : `… (${verb.reading})`
-    const line = await next({
-      ...e,
-      props: { ...e.props, word: verb.target, suffix },
-    })
+    const said =
+      verb.reading === undefined ? verb.target : `${verb.target} (${verb.reading})`
 
     if (!verb.hasEcho) {
-      return line
+      return next({ ...e, props: { ...e.props, word: said, suffix: '…' } })
     }
 
+    if (e.surface !== 'terminal') {
+      return next({
+        ...e,
+        props: { ...e.props, word: `${said} · ${verb.native}`, suffix: '…' },
+      })
+    }
+
+    const line = await next({
+      ...e,
+      props: { ...e.props, word: said, suffix: '…' },
+    })
     const { Box, Text } = $.ui.resolve(e)
 
     return (
       <Box flexDirection="column">
         {line}
-        <Box paddingLeft={e.surface === 'terminal' ? 2 : 0}>
+        <Box paddingLeft={2}>
           <Text dimColor>{verb.native}…</Text>
         </Box>
       </Box>
@@ -637,12 +646,11 @@ export const register: Register = (on, options) => {
       return next(e)
     }
 
-    const said = [verb.reading, verb.hasEcho ? verb.native : undefined]
-      .filter(part => part !== undefined)
-      .join(': ')
-    const suffix = said === '' ? '…' : `… (${said})`
+    const said =
+      verb.reading === undefined ? verb.target : `${verb.target} (${verb.reading})`
+    const word = verb.hasEcho ? `${said} · ${verb.native}` : said
 
-    return next({ ...e, props: { ...e.props, word: verb.target, suffix } })
+    return next({ ...e, props: { ...e.props, word, suffix: '…' } })
   })
 
   on('ui.tip', async ($, e, next) => {
@@ -815,7 +823,7 @@ export const register: Register = (on, options) => {
 
       return say(
         value === 'on'
-          ? `The spinner shows its verb in ${now.language}, and under it the same in your own language.`
+          ? `The spinner shows its verb in ${now.language}, and with it the same in your own language.`
           : `The spinner shows its verb in ${now.language} alone.`,
       )
     }

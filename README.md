@@ -31,7 +31,7 @@ Answer `y` to add the marketplace, pick a scope, and set the language you want t
 - Skips what you already know: `/immersion placement` asks about 24 words and marks the ones you know, and the parts of the list you clearly know, as known.
 - Teaches the words you type most often first.
 - Marks a word as known when you use it yourself, and brings the translation back when you ask what a word means.
-- Shows the spinner in the language, with the same verb in your own language on a line right under it, changing together: `Sto pensando…` over `Thinking…`. A verb in another script keeps its reading beside it: `考え中… (Kangaechū)`.
+- Shows the spinner in the language together with the same verb in your own language, changing as one. In the terminal the second sits on a line right under the first: `Sto pensando…` over `Thinking…`. In the desktop app and VS Code, where the spinner has one line, they share it: `Sto pensando · Thinking…`. A verb in another script keeps its reading beside it: `考え中 (Kangaechū)`.
 - Gives a word in another script with how to say it: *問題* (mondai: problem).
 - Shows an example sentence as the spinner's tip in the terminal.
 
@@ -53,7 +53,7 @@ These are instructions to the model, not a filter on its output. See "Limits".
 | `/immersion placement` | Lists 24 words by number; answer with the numbers you know, or `all` or `none` |
 | `/immersion know <word>` | Marks one word as known |
 | `/immersion cards <on\|off>` | Flashcards above the prompt while Claude works |
-| `/immersion echo <on\|off>` | The spinner's second line, in your own language |
+| `/immersion echo <on\|off>` | The spinner's verb in your own language as well |
 | `/immersion intensity <gentle\|steady\|bold>` | How quickly new words arrive |
 | `/immersion language <name>` | Switches language; progress is kept per language. Alone, lists the languages |
 | `/immersion forget <word>` | Sends a word back to the start |
